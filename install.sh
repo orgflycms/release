@@ -147,8 +147,13 @@ service_responds() {
 	# Одного ответа HTTP мало: на том же адресе может отвечать чужой nginx.
 	listeners=$(ss -Hltnp "sport = :$health_port") || return 1
 	printf '%s\n' "$listeners" | grep -Fq "pid=$pid," || return 1
-	code=$(curl -sSk --noproxy '*' --max-time 3 -o /dev/null -w '%{http_code}' "$health_url/") || return 1
-	case "$code" in 200 | 301 | 302 | 303 | 307 | 308 | 401 | 403) return 0 ;; *) return 1 ;; esac
+	health_reply=$(curl -sSk --noproxy '*' --max-time 3 -D - -o /dev/null -w '\nflycms_status:%{http_code}\n' "$health_url/") || return 1
+	code=$(printf '%s\n' "$health_reply" | sed -n 's/^flycms_status://p' | tail -n 1)
+	case "$code" in
+	200 | 301 | 302 | 303 | 307 | 308 | 401 | 403) return 0 ;;
+	503) printf '%s\n' "$health_reply" | grep -Eiq '^X-Flycms-License: required[[:space:]]*$' ;;
+	*) return 1 ;;
+	esac
 }
 
 # Служба падает сразу после запуска: systemd исчерпал попытки (failed) или
@@ -314,16 +319,22 @@ check_schema() {
 	die "$conflict"
 }
 
-# Лицензия и новая версия: «после обновления на меня ключ действовать
-# перестанет» (status: outdated). Обновление не запрещаем — магазин работает
-# и как бесплатный, — но хозяин должен узнать об этом до обновления, а не
-# после.
+# Предупреждаем до остановки: новая версия без действующего ключа закрывает
+# витрину и рабочие разделы админки, вход владельца и данные сохраняются.
 check_license() {
 	status=$(printf '%s\n' "$report" | sed -n 's/^status: //p' | head -n 1)
-	[ "$status" = outdated ] || return 0
-	warn "ВНИМАНИЕ: версия $version вышла после срока обновлений вашей лицензии."
+	active=$(printf '%s\n' "$report" | sed -n 's/^active: //p' | head -n 1)
+	case "$status" in
+	outdated) warn "ВНИМАНИЕ: версия $version вышла после срока обновлений вашей лицензии." ;;
+	*)
+		[ "$active" = false ] || return 0
+		warn "ВНИМАНИЕ: для работы новой версии нужен действующий лицензионный ключ."
+		;;
+	esac
 	message=$(printf '%s\n' "$report" | sed -n 's/^message: //p' | head -n 1)
 	[ -z "$message" ] || warn "$message"
+	warn "Витрина и рабочие разделы админки будут закрыты. Данные сохранены; владелец сможет войти и ввести ключ на /admin/license."
+	warn "Купить лицензию: https://flycms.ru/pricing"
 	warn "Прервать — Ctrl+C: до конца отсчёта ничего не изменено, магазин работает на прежней версии."
 	for left in 30 20 10; do
 		warn "Обновление продолжится через $left секунд."
@@ -464,6 +475,7 @@ main() {
 	arch=$(select_arch "$(uname -m)") || die "сборки есть только для amd64 и arm64"
 	[ ! -L "$envfile" ] && [ ! -L "$bin" ] && [ ! -L "$bin.new" ] && [ ! -L "$unit" ] || die "путь установки оказался символической ссылкой"
 	[ ! -e "$bin" ] || [ -f "$envfile" ] || die "есть бинарник без $envfile — проверьте прежнюю установку вручную"
+	say "Для работы магазина нужен лицензионный ключ на домен. Купить: https://flycms.ru/pricing"
 	updating=false
 	[ ! -f "$bin" ] || updating=true
 	# Версию Postgres первая установка проверяет до любых изменений.
@@ -595,6 +607,7 @@ main() {
 	say "Готово. flycms $version"
 	printf '\n    Магазин: https://%s\n    Админка: https://%s/admin\n' "$host" "$host"
 	print_install_link
+	say "Визард сначала попросит ключ и адрес магазина. Откройте его по домену ключа; без ключа магазин закрыт."
 	printf '\n    Журнал: journalctl -u flycms -f\n    Обновление: повторите ту же команду.\n'
 }
 
