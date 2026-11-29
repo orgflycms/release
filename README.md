@@ -79,6 +79,12 @@ curl -fsSL https://raw.githubusercontent.com/orgflycms/release/main/install.sh |
 `/opt/flycms/plugins/`, по подпапке на плагин. Как написать и опубликовать
 — [docs/plugins.md](docs/plugins.md).
 
+## Темы
+
+Внешний вид витрины меняется папкой `/opt/flycms/theme`: цвета и шрифт — одним
+CSS-файлом, разметка — своими шаблонами; админка и вход не затрагиваются.
+Порядок и правила — [docs/themes.md](docs/themes.md).
+
 ## Что внутри
 
 - Go, стандартная библиотека: `net/http`, `html/template`

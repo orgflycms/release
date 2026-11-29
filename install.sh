@@ -97,6 +97,7 @@ prepare_settings() {
 	ensure_env "$envfile" FLYCMS_DSN "${FLYCMS_DSN:-postgres:///$user?host=/run/postgresql&sslmode=disable}"
 	ensure_env "$envfile" FLYCMS_FILES "$dir/files"
 	ensure_env "$envfile" FLYCMS_PLUGINS "$dir/plugins"
+	ensure_env "$envfile" FLYCMS_THEME "$dir/theme"
 	ensure_env "$envfile" FLYCMS_MARKETPLACE https://flycms.ru/api/v1
 	ensure_env "$envfile" FLYCMS_ADDR "${FLYCMS_ADDR:-:80}"
 	ensure_env "$envfile" FLYCMS_TLS_ADDR "${FLYCMS_TLS_ADDR-:443}"
@@ -549,13 +550,16 @@ main() {
 
 	if [ ! -f "$envfile" ] && [ "$dsn" = "$local_dsn" ]; then check_new_database; fi
 	id -u "$user" >/dev/null 2>&1 || useradd --system --home-dir "$dir" --shell /usr/sbin/nologin "$user"
-	for folder in "$dir" "$dir/files" "$dir/plugins" "$dir/certs" "$dir/backup"; do
+	for folder in "$dir" "$dir/files" "$dir/plugins" "$dir/theme" "$dir/certs" "$dir/backup"; do
 		[ ! -L "$folder" ] || die "папка $folder оказалась символической ссылкой"
 	done
 	# Служба пишет в дочерние папки, но не может подменить корневую папку копий.
 	install -d -o root -g root -m 755 "$dir"
 	install -d -o "$user" -g "$user" -m 755 "$dir/files" "$dir/plugins"
 	install -d -o "$user" -g "$user" -m 700 "$dir/certs"
+	# Тема витрины: служба её только читает. Существующую папку не трогаем —
+	# владелец мог выдать права своей группе деплоя.
+	[ -d "$dir/theme" ] || install -d -o root -g root -m 755 "$dir/theme"
 	install -d -o root -g root -m 700 "$dir/backup"
 	chown -hR "$user:$user" "$dir/files" "$dir/plugins" "$dir/certs"
 	tty_ok=false
