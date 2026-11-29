@@ -131,9 +131,18 @@ pg_dropcluster 15 main
    systemctl stop flycms
    umask 077
    saved=$(mktemp -d /var/tmp/flycms-pgupgrade-XXXX)
-   su postgres -c pg_dumpall | gzip >"$saved/all.sql.gz"
-   gzip -t "$saved/all.sql.gz"
+   {
+       su postgres -c pg_dumpall >"$saved/all.sql" &&
+       gzip -c "$saved/all.sql" >"$saved/all.sql.gz" &&
+       gzip -t "$saved/all.sql.gz"
+   } || printf '%s\n' 'Копия не создана. Не продолжайте: запустите прежнюю службу (systemctl start flycms) и разберитесь с ошибкой.' >&2
    ```
+
+   Команды связаны так, что при ошибке `pg_dumpall` сжатие и проверка уже
+   не выполняются, а на экран выводится предупреждение. Одного `gzip -t`
+   мало: пустой архив он считает целым, поэтому важен код возврата самого
+   дампа. Несжатый `all.sql` остаётся в папке копии — место нужно под оба
+   файла.
 
 2. Подключите репозиторий PGDG, если Postgres 18 в системе ещё не доступен
    (`apt-cache policy postgresql-18` не показывает кандидата):
