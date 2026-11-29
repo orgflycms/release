@@ -88,6 +88,12 @@ curl -fsSL https://raw.githubusercontent.com/orgflycms/release/main/install.sh |
 скрыты. В этой версии агент только читает. Подключение —
 [docs/mcp.md](docs/mcp.md).
 
+## Темы
+
+Внешний вид витрины меняется папкой `/opt/flycms/theme`: цвета и шрифт — одним
+CSS-файлом, разметка — своими шаблонами; админка и вход не затрагиваются.
+Порядок и правила — [docs/themes.md](docs/themes.md).
+
 ## Что внутри
 
 - Go, стандартная библиотека: `net/http`, `html/template`
