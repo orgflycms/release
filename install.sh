@@ -107,7 +107,12 @@ prepare_settings() {
 
 print_install_link() {
 	install_token=$(env_value "$envfile" FLYCMS_INSTALL_TOKEN '')
-	[ -z "$install_token" ] || printf '\n    Установка: https://%s/install?token=%s\n    Если магазин уже настроен, эта ссылка не нужна.\n' "$host" "$install_token"
+	[ -z "$install_token" ] || printf '\n    Установка: %s://%s/install?token=%s\n    Если магазин уже настроен, эта ссылка не нужна.\n' "$scheme" "$host" "$install_token"
+}
+
+# site_scheme — ссылки установщика: без TLS-порта магазин слушает http.
+site_scheme() {
+	if [ -n "${1:-}" ]; then printf https; else printf http; fi
 }
 
 listen_url() {
@@ -355,6 +360,66 @@ configure_pgdg() {
 	fi
 }
 
+# Строка кластера $pg/main из pg_lsclusters: версия, имя, порт, состояние.
+main_cluster() {
+	command -v pg_lsclusters >/dev/null || return 0
+	pg_lsclusters 2>/dev/null | awk -v v="$pg" '$1 == v && $2 == "main" {print $1 " " $2 " " $3 " " $4; exit}'
+}
+
+# Кластер $pg/main уже был на сервере. Снимок берётся до установки пакета:
+# только то, чего в нём не было, создано этим запуском. Остатки снятого без
+# purge пакета (конфиг и данные) тоже считаются чужими.
+cluster_existed() {
+	for d in ${pg_dirs:-/etc/postgresql /var/lib/postgresql}; do
+		[ ! -e "$d/$pg/main" ] || return 0
+	done
+	[ -n "$(main_cluster)" ]
+}
+
+# Пустой ли кластер на порту $1: ни одной базы, роли и объекта сверх тех, что
+# создаёт initdb. Ответ — число найденного лишнего, пусто или не 0 — не пуст.
+cluster_leftovers() {
+	runuser -u postgres -- psql -X -w -h /run/postgresql -p "$1" -d postgres -Atc "
+		SELECT (SELECT count(*) FROM pg_database WHERE datname NOT IN ('postgres', 'template0', 'template1'))
+		+ (SELECT count(*) FROM pg_roles WHERE rolname <> 'postgres' AND rolname !~ '^pg_')
+		+ (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+			AND n.nspname NOT LIKE 'pg\_temp\_%' AND n.nspname NOT LIKE 'pg\_toast\_temp\_%')"
+}
+
+# apt создаёт кластер с кодировкой из локали сервера: при LANG=C это
+# SQL_ASCII, и русский полнотекстовый поиск молча пуст (P1 живой приёмки
+# Debian 13). Установка с LC_ALL=C.UTF-8 это обычно исключает; здесь запасной
+# путь. Кластер удаляется и создаётся заново только при двух доказанных
+# условиях: его не было до установки пакета этим запуском ($1 = true — был)
+# и сейчас в нём нет ни баз, ни ролей, ни объектов. Иначе — остановка с
+# инструкцией: чужие данные не трогаем ни при каких обстоятельствах.
+ensure_utf8_cluster() {
+	existed=${1:-false}
+	cluster=$(main_cluster)
+	[ -n "$cluster" ] || return 0
+	set -- $cluster
+	pg_version=$1 cluster_name=$2 cluster_port=$3 cluster_state=$4
+	[ "$cluster_state" = online ] ||
+		die "кластер Postgres $pg_version/$cluster_name не запущен ($cluster_state): pg_lsclusters покажет, что с сервером"
+	enc=$(runuser -u postgres -- psql -X -w -h /run/postgresql -p "$cluster_port" -d postgres -Atc 'show server_encoding') ||
+		die "не проверить кодировку кластера Postgres $pg_version/$cluster_name на порту $cluster_port: pg_lsclusters покажет, что с сервером"
+	[ "$enc" = UTF8 ] && return 0
+	warn "Кластер Postgres $pg_version/$cluster_name в кодировке $enc, а магазину нужна UTF8."
+	[ "$existed" = false ] ||
+		die "кластер $pg_version/$cluster_name был на сервере до установки: установщик чужие кластеры не пересоздаёт. Перенесите данные в UTF8 по https://github.com/$repo/blob/main/docs/update.md#кодировка-базы или удалите кластер сами, если он не нужен"
+	left=$(cluster_leftovers "$cluster_port") || die "не проверить, пуст ли кластер Postgres $pg_version/$cluster_name"
+	[ "$left" = 0 ] ||
+		die "кластер $pg_version/$cluster_name в $enc не пуст ($left лишних объектов): установщик его не пересоздаёт. Инструкция: https://github.com/$repo/blob/main/docs/update.md#кодировка-базы"
+	warn "Кластер создан этим запуском и пуст — пересоздаю его в UTF8."
+	pg_dropcluster --stop "$pg_version" "$cluster_name" || die "не удалить пустой кластер Postgres"
+	pg_createcluster --start --encoding=UTF8 --locale=C.UTF-8 "$pg_version" "$cluster_name" || die "не создать кластер Postgres в UTF8"
+	cluster=$(main_cluster)
+	set -- $cluster
+	enc=$(runuser -u postgres -- psql -X -w -h /run/postgresql -p "${3:-5432}" -d postgres -Atc 'show server_encoding') || enc=
+	[ "$enc" = UTF8 ] || die "кластер Postgres не в UTF8: ${enc:-кодировка не определилась}"
+}
+
 # Версия сервера, к которому пойдёт магазин. До первой установки нет ни
 # пользователя службы, ни роли базы: стандартную базу спрашиваем от postgres,
 # свою — от того, кто есть. Ошибки молчат: о недоступной базе скажет проверка
@@ -399,6 +464,27 @@ check_database_connection() {
 	runuser -u "$user" -- psql -X -w --dbname="$dsn" -Atc 'SELECT 1' >/dev/null || die "не войти в базу: проверьте FLYCMS_DSN в $envfile"
 }
 
+# База не в UTF8 — русский поиск по товарам молча пуст (P1 приёмки Debian 13
+# с LANG=C). Стандартную базу установщик создаёт в UTF8 сам, но чужая база в
+# FLYCMS_DSN могла достаться в SQL_ASCII: останавливаемся с инструкцией.
+check_database_encoding() {
+	enc=$(runuser -u "$user" -- psql -X -w --dbname="$dsn" -Atc 'show server_encoding') ||
+		die "не определить кодировку базы: проверьте FLYCMS_DSN в $envfile"
+	[ "$enc" = UTF8 ] && return 0
+	warn "База магазина в кодировке $enc, а нужна UTF8: русский поиск по товарам не работает."
+	warn "Как исправить: https://github.com/orgflycms/release/blob/main/docs/update.md#кодировка-базы"
+	die "база не в UTF8: $enc"
+}
+
+# encoding_conflict приходит от нового бинарника (-license) до остановки
+# службы: база работающего магазина не в UTF8. Не трогаем её молча.
+check_encoding() {
+	conflict=$(printf '%s\n' "$report" | sed -n 's/^encoding_conflict: //p' | head -n 1)
+	[ -n "$conflict" ] || return 0
+	warn "Магазин не обновлён и продолжает работать на прежней версии."
+	die "$conflict"
+}
+
 # Роли плагинов заводит сам движок (engine/internal/plugin/roles.go), и без
 # CREATEROLE плагинам закрыта только база — магазин работает. Поэтому две
 # функции ниже лишь предупреждают: ни установку, ни обновление они не
@@ -436,7 +522,8 @@ ensure_database() {
 	state=$(runuser -u postgres -- psql -X -w -h /run/postgresql -p 5432 -d postgres -Atc \
 		"SELECT EXISTS(SELECT FROM pg_roles WHERE rolname = 'flycms'), EXISTS(SELECT FROM pg_database WHERE datname = 'flycms')") || die "не войти в локальный Postgres от postgres через peer"
 	case "$state" in f\|*) runuser -u postgres -- createuser -w -h /run/postgresql -p 5432 "$user" || die "не создать роль flycms" ;; esac
-	case "$state" in *\|f) runuser -u postgres -- createdb -w -h /run/postgresql -p 5432 -O "$user" "$user" || die "не создать базу flycms" ;; esac
+	# Явная UTF8 из template0: кодировка кластера могла достаться от локали.
+	case "$state" in *\|f) runuser -u postgres -- createdb -w -h /run/postgresql -p 5432 -O "$user" -E UTF8 --locale=C.UTF-8 -T template0 "$user" || die "не создать базу flycms" ;; esac
 }
 
 warn_busy_ports() {
@@ -518,6 +605,7 @@ main() {
 		ask_new_binary
 		check_postgres
 		check_schema
+		check_encoding
 		check_license
 	fi
 	unit_new=$work/flycms.service
@@ -544,8 +632,12 @@ main() {
 		key=/usr/share/keyrings/flycms-pgdg.asc
 		source=/etc/apt/sources.list.d/flycms-pgdg.list
 		configure_pgdg
-		apt-get install -y -qq "postgresql-$pg" >/dev/null || die "Postgres $pg не поставился"
+		cluster_before=false
+		if cluster_existed; then cluster_before=true; fi
+		# Локаль apt создаёт кластер: C.UTF-8 — чтобы initdb сразу взял UTF8.
+		LC_ALL=C.UTF-8 apt-get install -y -qq "postgresql-$pg" >/dev/null || die "Postgres $pg не поставился"
 		systemctl enable --now postgresql >/dev/null || die "не запустить Postgres"
+		ensure_utf8_cluster "$cluster_before"
 	fi
 
 	if [ ! -f "$envfile" ] && [ "$dsn" = "$local_dsn" ]; then check_new_database; fi
@@ -572,6 +664,7 @@ main() {
 	dsn=$(env_value "$envfile" FLYCMS_DSN '')
 	if [ "$updating" = false ] && [ "$dsn" = "$local_dsn" ]; then ensure_database; fi
 	check_database_connection
+	check_database_encoding
 	# Повтор для базы, которую в начале спросить было нечем или не от кого.
 	require_postgres "$dsn"
 	grant_createrole
@@ -609,7 +702,8 @@ main() {
 	fi
 	[ "$unit_saved" = false ] || say "Unit службы заменён на unit релиза; прежний: $unit_prev"
 	say "Готово. flycms $version"
-	printf '\n    Магазин: https://%s\n    Админка: https://%s/admin\n' "$host" "$host"
+	scheme=$(site_scheme "$tls_addr")
+	printf '\n    Магазин: %s://%s\n    Админка: %s://%s/admin\n' "$scheme" "$host" "$scheme" "$host"
 	print_install_link
 	say "Визард сначала попросит ключ и адрес магазина. Откройте его по домену ключа; без ключа магазин закрыт."
 	printf '\n    Журнал: journalctl -u flycms -f\n    Обновление: повторите ту же команду.\n'
