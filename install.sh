@@ -360,22 +360,63 @@ configure_pgdg() {
 	fi
 }
 
+# Строка кластера $pg/main из pg_lsclusters: версия, имя, порт, состояние.
+main_cluster() {
+	command -v pg_lsclusters >/dev/null || return 0
+	pg_lsclusters 2>/dev/null | awk -v v="$pg" '$1 == v && $2 == "main" {print $1 " " $2 " " $3 " " $4; exit}'
+}
+
+# Кластер $pg/main уже был на сервере. Снимок берётся до установки пакета:
+# только то, чего в нём не было, создано этим запуском. Остатки снятого без
+# purge пакета (конфиг и данные) тоже считаются чужими.
+cluster_existed() {
+	for d in ${pg_dirs:-/etc/postgresql /var/lib/postgresql}; do
+		[ ! -e "$d/$pg/main" ] || return 0
+	done
+	[ -n "$(main_cluster)" ]
+}
+
+# Пустой ли кластер на порту $1: ни одной базы, роли и объекта сверх тех, что
+# создаёт initdb. Ответ — число найденного лишнего, пусто или не 0 — не пуст.
+cluster_leftovers() {
+	runuser -u postgres -- psql -X -w -h /run/postgresql -p "$1" -d postgres -Atc "
+		SELECT (SELECT count(*) FROM pg_database WHERE datname NOT IN ('postgres', 'template0', 'template1'))
+		+ (SELECT count(*) FROM pg_roles WHERE rolname <> 'postgres' AND rolname !~ '^pg_')
+		+ (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+			AND n.nspname NOT LIKE 'pg\_temp\_%' AND n.nspname NOT LIKE 'pg\_toast\_temp\_%')"
+}
+
 # apt создаёт кластер с кодировкой из локали сервера: при LANG=C это
 # SQL_ASCII, и русский полнотекстовый поиск молча пуст (P1 живой приёмки
-# Debian 13). Кластер только что поставлен и пуст — пересоздаём его в UTF8.
+# Debian 13). Установка с LC_ALL=C.UTF-8 это обычно исключает; здесь запасной
+# путь. Кластер удаляется и создаётся заново только при двух доказанных
+# условиях: его не было до установки пакета этим запуском ($1 = true — был)
+# и сейчас в нём нет ни баз, ни ролей, ни объектов. Иначе — остановка с
+# инструкцией: чужие данные не трогаем ни при каких обстоятельствах.
 ensure_utf8_cluster() {
-	command -v pg_lsclusters >/dev/null || return 0
-	cluster=$(pg_lsclusters 2>/dev/null | awk -v v="$pg" '$1 == v && $2 == "main" {print $1 " " $2; exit}')
+	existed=${1:-false}
+	cluster=$(main_cluster)
 	[ -n "$cluster" ] || return 0
 	set -- $cluster
-	pg_version=$1 cluster_name=$2
-	enc=$(runuser -u postgres -- psql -X -w -h /run/postgresql -p 5432 -d postgres -Atc 'show server_encoding') ||
-		die "не проверить кодировку кластера Postgres: pg_lsclusters покажет, что с сервером"
+	pg_version=$1 cluster_name=$2 cluster_port=$3 cluster_state=$4
+	[ "$cluster_state" = online ] ||
+		die "кластер Postgres $pg_version/$cluster_name не запущен ($cluster_state): pg_lsclusters покажет, что с сервером"
+	enc=$(runuser -u postgres -- psql -X -w -h /run/postgresql -p "$cluster_port" -d postgres -Atc 'show server_encoding') ||
+		die "не проверить кодировку кластера Postgres $pg_version/$cluster_name на порту $cluster_port: pg_lsclusters покажет, что с сервером"
 	[ "$enc" = UTF8 ] && return 0
-	warn "Кластер Postgres $pg_version/$cluster_name создан в кодировке $enc; для русского поиска нужна UTF8 — пересоздаю пустой кластер."
+	warn "Кластер Postgres $pg_version/$cluster_name в кодировке $enc, а магазину нужна UTF8."
+	[ "$existed" = false ] ||
+		die "кластер $pg_version/$cluster_name был на сервере до установки: установщик чужие кластеры не пересоздаёт. Перенесите данные в UTF8 по https://github.com/$repo/blob/main/docs/update.md#кодировка-базы или удалите кластер сами, если он не нужен"
+	left=$(cluster_leftovers "$cluster_port") || die "не проверить, пуст ли кластер Postgres $pg_version/$cluster_name"
+	[ "$left" = 0 ] ||
+		die "кластер $pg_version/$cluster_name в $enc не пуст ($left лишних объектов): установщик его не пересоздаёт. Инструкция: https://github.com/$repo/blob/main/docs/update.md#кодировка-базы"
+	warn "Кластер создан этим запуском и пуст — пересоздаю его в UTF8."
 	pg_dropcluster --stop "$pg_version" "$cluster_name" || die "не удалить пустой кластер Postgres"
 	pg_createcluster --start --encoding=UTF8 --locale=C.UTF-8 "$pg_version" "$cluster_name" || die "не создать кластер Postgres в UTF8"
-	enc=$(runuser -u postgres -- psql -X -w -h /run/postgresql -p 5432 -d postgres -Atc 'show server_encoding') || enc=
+	cluster=$(main_cluster)
+	set -- $cluster
+	enc=$(runuser -u postgres -- psql -X -w -h /run/postgresql -p "${3:-5432}" -d postgres -Atc 'show server_encoding') || enc=
 	[ "$enc" = UTF8 ] || die "кластер Postgres не в UTF8: ${enc:-кодировка не определилась}"
 }
 
@@ -591,10 +632,12 @@ main() {
 		key=/usr/share/keyrings/flycms-pgdg.asc
 		source=/etc/apt/sources.list.d/flycms-pgdg.list
 		configure_pgdg
+		cluster_before=false
+		if cluster_existed; then cluster_before=true; fi
 		# Локаль apt создаёт кластер: C.UTF-8 — чтобы initdb сразу взял UTF8.
 		LC_ALL=C.UTF-8 apt-get install -y -qq "postgresql-$pg" >/dev/null || die "Postgres $pg не поставился"
 		systemctl enable --now postgresql >/dev/null || die "не запустить Postgres"
-		ensure_utf8_cluster
+		ensure_utf8_cluster "$cluster_before"
 	fi
 
 	if [ ! -f "$envfile" ] && [ "$dsn" = "$local_dsn" ]; then check_new_database; fi

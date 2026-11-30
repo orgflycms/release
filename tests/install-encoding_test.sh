@@ -75,44 +75,66 @@ grep -q 'Магазин: %s://%s' "$script" ||
 	case "$args" in *'-O flycms'*) ;; *) fail "createdb без владельца: $args" ;; esac
 )
 
-# Кластер, созданный apt при LANG=C, пересоздаётся в UTF8; готовый UTF8 не
-# трогаем.
+# Кластер, созданный apt при LANG=C, пересоздаётся в UTF8 только если его не
+# было до установки и он пуст; чужие и непустые кластеры не трогаем никогда
+# (ревью 08: pg_dropcluster мог удалить чужие данные).
+cluster_case() { # $1 кодировка, $2 существовал ли, $3 лишних объектов, $4 порт, $5 состояние
+	: >"$work/calls"
+	(
+		pg=18 repo=orgflycms/release
+		psql_encoding=$1 leftovers=$3 port=$4 state=$5
+		pg_lsclusters() {
+			printf 'Ver Cluster Port Status Owner Data directory Log file\n'
+			printf '18  main    %s %s postgres /var/lib/postgresql/18/main /var/log/postgresql/postgresql-18-main.log\n' "$port" "$state"
+		}
+		runuser() {
+			shift 3
+			printf 'psql %s\n' "$*" >>"$work/calls"
+			case "$*" in
+			*'show server_encoding'*) printf '%s\n' "$psql_encoding" ;;
+			*'FROM pg_database WHERE'*) [ "$leftovers" != fail ] || return 1; printf '%s\n' "$leftovers" ;;
+			esac
+		}
+		pg_dropcluster() { echo "drop $*" >>"$work/calls"; }
+		pg_createcluster() { echo "create $*" >>"$work/calls"; psql_encoding=UTF8; }
+		ensure_utf8_cluster "$2"
+	) >"$work/cluster.out" 2>&1
+}
+cluster_case SQL_ASCII false 0 5432 online || fail 'пустой свежий SQL_ASCII-кластер не пересоздан'
+grep -q '^drop --stop 18 main$' "$work/calls" && grep -q '^create --start --encoding=UTF8 --locale=C.UTF-8 18 main$' "$work/calls" ||
+	fail 'SQL_ASCII-кластер не пересоздан'
+cluster_case UTF8 false 0 5432 online || fail 'UTF8-кластер отклонён'
+! grep -qE '^(drop|create)' "$work/calls" || fail 'UTF8-кластер пересоздан'
+code=0
+cluster_case SQL_ASCII true 0 5432 online || code=$?
+[ "$code" = 1 ] || fail "кластер, бывший до установки, не остановил установщик: $code"
+! grep -qE '^(drop|create)' "$work/calls" || fail 'кластер, бывший до установки, удалён'
+grep -q 'update.md#кодировка-базы' "$work/cluster.out" || fail 'нет инструкции для чужого кластера'
+code=0
+cluster_case SQL_ASCII false 3 5432 online || code=$?
+[ "$code" = 1 ] || fail "непустой кластер не остановил установщик: $code"
+! grep -qE '^(drop|create)' "$work/calls" || fail 'непустой кластер удалён'
+grep -q 'не пуст' "$work/cluster.out" || fail 'нет причины для непустого кластера'
+code=0
+cluster_case SQL_ASCII false fail 5432 online || code=$?
+[ "$code" = 1 ] || fail "не проверенная пустота не остановила установщик: $code"
+! grep -qE '^(drop|create)' "$work/calls" || fail 'кластер с непроверенной пустотой удалён'
+code=0
+cluster_case SQL_ASCII false 0 5432 down || code=$?
+[ "$code" = 1 ] || fail "остановленный кластер не остановил установщик: $code"
+! grep -qE '^(drop|create)' "$work/calls" || fail 'остановленный кластер удалён'
+# Кластер на другом порту: спрашиваем именно его, а не сервер на 5432.
+cluster_case SQL_ASCII false 2 5433 online || true
+grep -q -- '-p 5433 ' "$work/calls" && ! grep -q -- '-p 5432 ' "$work/calls" || fail 'кластер на порту 5433 опрошен не по своему порту'
+! grep -qE '^(drop|create)' "$work/calls" || fail 'непустой кластер на порту 5433 удалён'
+
+# «Кластер уже был»: по каталогам пакета (остатки без purge) и по pg_lsclusters.
 (
-	pg=18
-	warn() { :; }
-	pg_lsclusters() {
-		printf 'Ver Cluster Port Status Owner Data directory Log file\n'
-		printf '18  main    5432 online postgres /var/lib/postgresql/18/main /var/log/postgresql/postgresql-18-main.log\n'
-	}
-	psql_encoding=SQL_ASCII
-	dropped=false created=false
-	runuser() {
-		shift 3
-		case "$1" in psql) printf '%s\n' "$psql_encoding" ;; esac
-	}
-	pg_dropcluster() {
-		[ "$1:$2:$3" = '--stop:18:main' ] || fail "pg_dropcluster $*"
-		dropped=true
-	}
-	pg_createcluster() {
-		[ "$1:$2:$3:$4:$5" = '--start:--encoding=UTF8:--locale=C.UTF-8:18:main' ] || fail "pg_createcluster $*"
-		created=true
-		psql_encoding=UTF8
-	}
-	ensure_utf8_cluster
-	[ "$dropped" = true ] && [ "$created" = true ] || fail 'SQL_ASCII-кластер не пересоздан'
+	pg=18 pg_dirs="$work/etc $work/lib"
+	pg_lsclusters() { :; }
+	cluster_existed && fail 'кластера нет, а он «был»'
+	mkdir -p "$work/lib/18/main"
+	cluster_existed || fail 'остатки каталога данных не сочтены кластером'
 )
-(
-	pg=18
-	warn() { :; }
-	pg_lsclusters() { printf '18 main 5432 online postgres /var/lib/postgresql/18/main -\n'; }
-	psql_encoding=UTF8
-	runuser() {
-		shift 3
-		case "$1" in psql) printf '%s\n' "$psql_encoding" ;; esac
-	}
-	pg_dropcluster() { fail 'UTF8-кластер удалён'; }
-	pg_createcluster() { fail 'UTF8-кластер пересоздан'; }
-	ensure_utf8_cluster
-)
+
 echo 'ok: UTF8-кластер и база, отказ базе не в UTF8, http-ссылки без TLS'
