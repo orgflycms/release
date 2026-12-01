@@ -89,7 +89,12 @@ curl -fsSL https://raw.githubusercontent.com/orgflycms/release/main/install.sh |
 6. кладёт движок в `/usr/local/bin/flycms` и `flycms.service` из тега
    того же релиза, запускает службу и проверяет ответ на её собственном
    порту. Уже стоящий unit-файл, если он отличается, заменяется с
-   предупреждением — раздел [«Свои настройки службы»](#свои-настройки-службы).
+   предупреждением — раздел [«Свои настройки службы»](#свои-настройки-службы);
+7. если unit релиза объявляет `FLYCMS_UPDATE_SOCKET`, ставит службу
+   обновления из админки: `/usr/local/lib/flycms/admin-update.sh`,
+   `flycms-update.socket` и `flycms-update@.service`, включает сокет.
+   Первая установка старого выпуска без этой строки службу не получает;
+   обновление до выпуска с ней — получает.
 
 В конце появится ссылка `https://<адрес>/install?token=<код>`. Откройте
 именно её: без кода визард недоступен. Ссылка печатается при каждом
@@ -120,11 +125,22 @@ curl -fsSL https://raw.githubusercontent.com/orgflycms/release/main/install.sh |
 /etc/flycms.env                  настройки и код установки, root:flycms 0640
 /etc/systemd/system/flycms.service         unit релиза, заменяется при обновлении
 /etc/systemd/system/flycms.service.d/      свои настройки службы, установщик не трогает
+/usr/local/lib/flycms/admin-update.sh      служба обновления из админки, root 0755
+/etc/systemd/system/flycms-update.socket   сокет службы обновления, root:flycms 0660
+/etc/systemd/system/flycms-update@.service экземпляр службы на одно соединение
+/var/lib/flycms-update/state     ход и результат последнего обновления, root 0700
 /opt/flycms/files/               картинки, пока не задано хранилище S3
 /opt/flycms/plugins/             по подпапке на плагин
 /opt/flycms/certs/               сертификаты и ключи, flycms:flycms 0700
 /opt/flycms/backup/              копии перед обновлением, root:root 0700
 ```
+
+Служба обновления живёт отдельно от магазина: сокет
+`/run/flycms-update.sock` доступен только группе `flycms`, а `admin-update.sh`
+работает от root и запускает штатный установщик. Общая блокировка
+`/run/flycms-install.lock` не даёт установщику, обновлению из админки и
+`postgres-upgrade.sh` идти одновременно. Подробнее —
+[update.md](update.md#из-админки).
 
 `/opt/flycms` принадлежит root; служба может писать в `files/`, `plugins/`
 и `certs/`, но не в папку резервных копий. Стандартная база — локальный
@@ -196,6 +212,10 @@ A-запись и получит сертификат у Let's Encrypt — ну�
   не `1`; установщик из окружения эту переменную не сохраняет — добавьте
   её в `/etc/flycms.env` вручную;
 - `FLYCMS_MARKETPLACE` — API маркетплейса (`https://flycms.ru/api/v1`);
+- `FLYCMS_UPDATE_SOCKET` — сокет службы обновления из админки
+  (`/run/flycms-update.sock` в стандартной установке). Пусто — кнопка
+  обновления выключена; unit релиза задаёт его сам, в `/etc/flycms.env`
+  писать не нужно;
 - `FLYCMS_HOST` — домен или IP при установке; после сохранения «Адреса
   магазина» в настройках не используется;
 - `FLYCMS_INSTALL_TOKEN` — код первого входа в визард;
@@ -354,13 +374,22 @@ systemd-run --wait --pipe --collect --uid=flycms --gid=flycms \
 и его базу. PostgreSQL остаётся — он может быть нужен другим приложениям.
 
 ```sh
-systemctl disable --now flycms
+systemctl disable --now flycms flycms-update.socket
 rm -f /etc/systemd/system/flycms.service /etc/flycms.env /usr/local/bin/flycms
+rm -f /etc/systemd/system/flycms-update.socket /etc/systemd/system/flycms-update@.service
+rm -f /usr/local/lib/flycms/admin-update.sh /run/flycms-install.lock
+rm -rf /var/lib/flycms-update /usr/local/lib/flycms
 systemctl daemon-reload
 su postgres -c 'dropdb flycms; dropuser flycms'
 rm -rf /opt/flycms
 userdel flycms
 ```
+
+`flycms-update.socket` слушает от root и работает с группой `flycms`;
+удалённая группа оставила бы включённую root-службу без владельца.
+Если `flycms-update.socket` и `flycms-update@.service` ставил старый
+выпуск без обновления из админки, этих файлов и `/var/lib/flycms-update`
+просто нет — `rm -f` не помешает.
 
 Копии `flycms.service.prev-*` и каталог `flycms.service.d` в
 `/etc/systemd/system`, если они есть, удалите отдельно.

@@ -1,4 +1,5 @@
 #!/bin/sh
+# flycms-admin-update-v1
 # flycms — установка и обновление:
 # curl -fsSL https://raw.githubusercontent.com/orgflycms/release/main/install.sh | sudo sh
 # Вызов main стоит последним: оборванный конвейер не выполнит часть установки.
@@ -200,6 +201,8 @@ finish_install() {
 	trap - 0
 	trap '' HUP INT TERM
 	rm -f -- "$bin.new" || warn "не удалось убрать $bin.new"
+	rolled_back=false
+	rollback_failed=false
 	# Падающая служба между перезапусками на миг «активна» — поэтому вместе
 	# с активностью смотрим, не застали ли её падения при ожидании.
 	if [ "$restore_needed" = true ] && { [ "${crashed:-false}" = true ] || ! systemctl is-active --quiet flycms; }; then
@@ -211,8 +214,10 @@ finish_install() {
 		fi
 		if systemctl stop flycms && install -o root -g root -m 755 "$old_binary" "$bin" &&
 			systemctl restart flycms && wait_ready; then
+			rolled_back=true
 			warn "Прежний бинарник возвращён, служба отвечает."
 		else
+			rollback_failed=true
 			warn "Прежнюю службу запустить не удалось. Проверьте journalctl -u flycms -n 50 --no-pager."
 		fi
 		warn "База автоматически НЕ восстановлена. Дамп до обновления: $dump"
@@ -220,9 +225,30 @@ finish_install() {
 	elif [ "$restore_needed" = true ]; then
 		warn "Служба активна: новый бинарник оставлен. Проверьте журнал. Копия базы: $dump"
 	elif [ "$resume_needed" = true ]; then
-		systemctl start flycms || warn "Не удалось снова запустить прежнюю службу."
+		if ! systemctl start flycms; then
+			rollback_failed=true
+			warn "Не удалось снова запустить прежнюю службу."
+		fi
 	fi
+	result=$(finish_code "$result")
 	exit "$result"
+}
+
+# Код возврата для службы обновлений. 23 — отказ до замены бинарника (магазин
+# не тронут), 24 — неудачный запуск новой версии, прежняя возвращена, 25 —
+# вернуть прежнюю не удалось (магазин может быть недоступен). 21 и 22 — свои
+# коды проверки лицензии и совместимости.
+finish_code() {
+	case "$1" in
+	0 | 21 | 22) printf '%s\n' "$1" ;;
+	*)
+		if [ "${rolled_back:-false}" = true ]; then printf '24\n'
+		elif [ "${rollback_failed:-false}" = true ]; then printf '25\n'
+		elif [ "${restore_needed:-false}" = false ]; then printf '23\n'
+		else printf '%s\n' "$1"
+		fi
+		;;
+	esac
 }
 
 backup_before_update() {
@@ -346,6 +372,77 @@ check_license() {
 		warn "Обновление продолжится через $left секунд."
 		sleep 10
 	done
+}
+
+# В админке нет терминала, в котором владелец мог бы прервать отсчёт.
+# Проверяем пригодность нового бинарника, пока магазин ещё работает.
+check_admin_report() {
+	if printf '%s\n' "$report" | grep -Eqx 'status: (outdated|none|wrong_domain|broken)'; then
+		warn "Лицензия для нового выпуска не действует."
+		exit 21
+	fi
+	for field in 'status: valid' 'active: true' 'released: [0-9]{4}-[0-9]{2}-[0-9]{2}' \
+		'postgres: [0-9]+' 'postgres_required: [0-9]+' 'schema: [0-9]+' 'schema_required: [0-9]+' 'postgres_encoding: UTF8'; do
+		printf '%s\n' "$report" | grep -Eqx "$field" || { warn "Неполная диагностика нового выпуска: $field"; exit 22; }
+	done
+	if printf '%s\n' "$report" | grep -Eq '^(postgres|schema|encoding)_conflict:'; then
+		printf '%s\n' "$report" | grep -E '^(postgres|schema|encoding)_conflict:' >&2
+		exit 22
+	fi
+}
+
+# Старые теги не объявляют сокет в unit и не требуют нового файла.
+prepare_admin_worker() {
+	admin_worker=''
+	grep -Fqx 'Environment=FLYCMS_UPDATE_SOCKET=/run/flycms-update.sock' "${unit_new:-$unit}" || return 0
+	admin_worker=$work/admin-update.sh
+	curl -fsSL -o "$admin_worker" "https://raw.githubusercontent.com/$repo/$version/admin-update.sh" ||
+		die "не скачать службу обновлений релиза $version"
+	[ -s "$admin_worker" ] && sh -n "$admin_worker" || die "повреждена служба обновлений релиза"
+}
+
+install_admin_worker() {
+	[ -n "$admin_worker" ] || return 0
+	helper=/usr/local/lib/flycms/admin-update.sh
+	install -d -o root -g root -m 755 /usr/local/lib/flycms
+	install -o root -g root -m 755 "$admin_worker" "$helper.new"
+	mv -f "$helper.new" "$helper"
+	cat >"$work/flycms-update.socket" <<'SOCKET'
+[Unit]
+Description=FlyCMS admin update socket
+[Socket]
+ListenStream=/run/flycms-update.sock
+SocketGroup=flycms
+SocketMode=0660
+Accept=yes
+MaxConnections=16
+# Явные пределы вместо умолчаний systemd (2 s / 200): частые опросы страницы
+# не должны навсегда переводить сокет в failed. Один клиент всё равно может
+# исчерпать их — тогда сокет перезапускают (release/docs/update.md).
+TriggerLimitIntervalSec=60
+TriggerLimitBurst=120
+[Install]
+WantedBy=sockets.target
+SOCKET
+	cat >"$work/flycms-update@.service" <<'SERVICE'
+[Unit]
+Description=FlyCMS admin update request
+[Service]
+ExecStart=/bin/sh /usr/local/lib/flycms/admin-update.sh
+# Локаль сервера у российских VPS бывает ru_RU.UTF-8: flock -w 0.3 в
+# admin-update.sh разобрал бы таймаут как нечисло и всегда отвечал busy.
+Environment=LC_ALL=C
+StateDirectory=flycms-update
+StateDirectoryMode=0700
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+SERVICE
+	for name in flycms-update.socket flycms-update@.service; do
+		install -o root -g root -m 644 "$work/$name" "/etc/systemd/system/$name"
+	done
+	systemctl daemon-reload
+	systemctl enable --now flycms-update.socket
 }
 
 configure_pgdg() {
@@ -544,22 +641,52 @@ ask() {
 	printf '%s' "${reply:-$2}"
 }
 
+# Служба обновления запускает установщик с уже открытой и взятой
+# блокировкой на fd 9: переоткрывать её нельзя — получилась бы другая
+# блокировка, и flock -n не пустил бы сам себя.
+open_lock() {
+	case "${1:-}" in
+	--from-admin) ;;
+	'') exec 9>"$lock" ;;
+	*) die "неизвестный режим установщика" ;;
+	esac
+	flock -n 9 || die "другое обновление уже выполняется"
+}
+
+# Разбор аргументов и общая блокировка. --from-admin приходит от службы
+# обновления с fd 9; CLI открывает тот же замок сам.
+parse_args() {
+	admin_update=false
+	case "${1:-}" in
+	--from-admin)
+		# Без терминала зависшую загрузку некому прервать: возвращаем
+		# владельцу результат и освобождаем замок.
+		admin_update=true
+		curl() { command curl --connect-timeout 10 --speed-limit 1 --speed-time 60 --max-time 1800 "$@"; }
+		;;
+	esac
+	open_lock "$@"
+}
+
 main() {
 	set -eu
-	umask 022
+	umask 077
 	repo=orgflycms/release
 	dir=/opt/flycms
 	bin=/usr/local/bin/flycms
 	envfile=/etc/flycms.env
 	unit=/etc/systemd/system/flycms.service
+	lock=/run/flycms-install.lock
 	user=flycms
 	local_dsn="postgres:///$user?host=/run/postgresql&sslmode=disable"
 	version=${FLYCMS_VERSION:-latest}
 	[ "$(id -u)" = 0 ] || die "нужны права root — запустите через sudo"
 	[ -d /run/systemd/system ] || die "нужен systemd"
-	for command in curl apt-get systemctl runuser sha256sum od gzip; do
+	for command in curl apt-get systemctl runuser sha256sum od gzip flock; do
 		command -v "$command" >/dev/null || die "не найдена команда $command"
 	done
+	parse_args "$@"
+	umask 022
 	arch=$(select_arch "$(uname -m)") || die "сборки есть только для amd64 и arm64"
 	[ ! -L "$envfile" ] && [ ! -L "$bin" ] && [ ! -L "$bin.new" ] && [ ! -L "$unit" ] || die "путь установки оказался символической ссылкой"
 	[ ! -e "$bin" ] || [ -f "$envfile" ] || die "есть бинарник без $envfile — проверьте прежнюю установку вручную"
@@ -603,6 +730,7 @@ main() {
 	[ "$got" = "$version" ] || die "версия бинарника $got не совпадает с тегом $version"
 	if [ "$updating" = true ]; then
 		ask_new_binary
+		if [ "$admin_update" = true ]; then check_admin_report; fi
 		check_postgres
 		check_schema
 		check_encoding
@@ -617,6 +745,8 @@ main() {
 	elif [ -f "$unit" ] && ! cmp -s "$unit_new" "$unit"; then
 		announce_unit_replace
 	fi
+
+	prepare_admin_worker
 
 	if ! command -v psql >/dev/null; then
 		. /etc/os-release
@@ -677,6 +807,7 @@ main() {
 	fi
 	health_port=${health_url##*:}
 	warn_busy_ports
+	install_admin_worker
 
 	if [ "$updating" = true ]; then backup_before_update; fi
 	# Служба остановлена: install не пишет поверх исполняемого процесса.
@@ -704,6 +835,7 @@ main() {
 	say "Готово. flycms $version"
 	scheme=$(site_scheme "$tls_addr")
 	printf '\n    Магазин: %s://%s\n    Админка: %s://%s/admin\n' "$scheme" "$host" "$scheme" "$host"
+	[ "$admin_update" = false ] || return 0
 	print_install_link
 	say "Визард сначала попросит ключ и адрес магазина. Откройте его по домену ключа; без ключа магазин закрыт."
 	printf '\n    Журнал: journalctl -u flycms -f\n    Обновление: повторите ту же команду.\n'

@@ -141,19 +141,29 @@ finish() {
 	exit "$result"
 }
 
+# Общая блокировка с install.sh и службой обновления. Вторая копия того же
+# скрипта или установщик одновременно не начнутся: один из них выйдет.
+open_lock() {
+	exec 9>"$lock"
+	flock -n 9 || die "другое обновление уже выполняется"
+}
+
 main() {
 	set -eu
-	umask 022
+	umask 077
 	envfile=/etc/flycms.env
+	lock=/run/flycms-install.lock
 	user=flycms
 	port=5432
 	local_dsn="postgres:///$user?host=/run/postgresql&sslmode=disable"
 	[ "$(id -u)" = 0 ] || die "нужны права root — запустите через sudo"
 	[ -d /run/systemd/system ] || die "нужен systemd"
 	[ -f "$envfile" ] || die "нет $envfile — магазин на этом сервере не установлен"
-	for command in curl apt-get systemctl runuser psql ss pg_lsclusters pg_upgradecluster pg_dropcluster pg_ctlcluster pg_conftool; do
+	for command in curl apt-get systemctl runuser psql ss pg_lsclusters pg_upgradecluster pg_dropcluster pg_ctlcluster pg_conftool flock; do
 		command -v "$command" >/dev/null || die "не найдена команда $command"
 	done
+	open_lock
+	umask 022
 	dsn=$(env_value "$envfile" FLYCMS_DSN "$local_dsn")
 	[ "$dsn" = "$local_dsn" ] ||
 		die "в FLYCMS_DSN своя база: этот скрипт обновляет только стандартную установку. Обновите сервер базы средствами его хозяина"

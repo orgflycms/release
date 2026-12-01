@@ -23,6 +23,7 @@ Type=simple
 User=flycms
 Group=flycms
 WorkingDirectory=/opt/flycms
+Environment=FLYCMS_UPDATE_SOCKET=/run/flycms-update.sock
 EnvironmentFile=/etc/flycms.env
 ExecStart=/usr/local/bin/flycms
 
