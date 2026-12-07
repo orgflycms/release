@@ -6,7 +6,7 @@ Cursor, VS Code, Codex, claude.ai, Claude Desktop, ChatGPT и другие кл�
 магазина и отвечает на вопросы вроде «сколько заработали за неделю»,
 «что не продаётся два месяца, но лежит на складе», «что с заказом 1532».
 Входит в обычную лицензию, отдельной платы нет. В демо-магазине
-`demo.flycms.ru` не включается. Если в админке («Система») нет раздела
+`demo.flycms.com` не включается. Если в админке («Система») нет раздела
 «Агенты», версия магазина старше 0.6.0 — сначала обновите движок.
 
 **Запись — только с отдельными правами и в два шага.** С правами «Запись
@@ -38,10 +38,10 @@ VS Code, Codex — скопировать токен в настройки кл�
 
 | Клиент | Как |
 |---|---|
-| Claude Code | `claude mcp add --transport http shop https://shop.example.ru/mcp --header "Authorization: Bearer flymcp_…"` |
-| Cursor, VS Code | в `mcp.json`: `{"mcpServers":{"shop":{"url":"https://shop.example.ru/mcp","headers":{"Authorization":"Bearer flymcp_…"}}}}` |
-| Codex CLI | `export FLYCMS_MCP_TOKEN=flymcp_…`, затем `codex mcp add shop --url https://shop.example.ru/mcp --bearer-token-env-var FLYCMS_MCP_TOKEN` (флаги Codex меняются — сверьтесь со справкой) |
-| Яндекс AI Studio | внешний MCP-сервер по адресу `https://shop.example.ru/mcp`, заголовок `Authorization` — в настройках студии |
+| Claude Code | `claude mcp add --transport http shop https://shop.example/mcp --header "Authorization: Bearer flymcp_…"` |
+| Cursor, VS Code | в `mcp.json`: `{"mcpServers":{"shop":{"url":"https://shop.example/mcp","headers":{"Authorization":"Bearer flymcp_…"}}}}` |
+| Codex CLI | `export FLYCMS_MCP_TOKEN=flymcp_…`, затем `codex mcp add shop --url https://shop.example/mcp --bearer-token-env-var FLYCMS_MCP_TOKEN` (флаги Codex меняются — сверьтесь со справкой) |
+| AI-платформа | внешний MCP-сервер по адресу `https://shop.example/mcp`, заголовок `Authorization` — в настройках студии |
 | claude.ai, Claude Desktop, ChatGPT | по OAuth — раздел ниже |
 
 Адрес — `https://<ваш-магазин>/mcp`, только `POST`. Пока вы не выпустили ни
@@ -141,7 +141,7 @@ VS Code, Codex — скопировать токен в настройки кл�
 | Инструменты плагинов (`plugins:tools`) | инструменты, которые сами плагины дают агенту, — только у плагинов, которым вы включили «Инструменты для ИИ-агента» (раздел «Инструменты плагинов» ниже) |
 
 Без права на персональные данные агент видит «Иван П.», `+7 *** ***-**-67`,
-`i***@mail.ru` и город; адрес, комментарий, ИНН и ваши собственные поля
+`i***@example.com` и город; адрес, комментарий, ИНН и ваши собственные поля
 заказа скрыты, организация — в маске, как имя (у ИП там ФИО физлица);
 остаются пометки «адрес есть», «комментарий есть». Это не мешает считать
 аналитику. Если поиск заказа шёл без права, в ответе есть `note`: искали
