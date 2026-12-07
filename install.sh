@@ -13,6 +13,11 @@ die() { warn "Ошибка: $1"; exit 1; }
 # версии магазина, знает её бинарник (check_postgres).
 pg=18
 
+# Публичный адрес сайта продавца: из него — API маркетплейса и ссылки
+# на покупку лицензии. Хост переопределяется FLYCMS_SITE_URL.
+site_url=${FLYCMS_SITE_URL:-https://flycms.com}
+site_url=${site_url%/}
+
 # Базовый выпуск: миграции до него сведены в одну, и версии новее обновляют
 # магазин только начиная с него. Пара к sqldb.BaseRelease в engine: меняются
 # вместе. Движок такому магазину откажет и сам, но уже после остановки
@@ -99,7 +104,8 @@ prepare_settings() {
 	ensure_env "$envfile" FLYCMS_FILES "$dir/files"
 	ensure_env "$envfile" FLYCMS_PLUGINS "$dir/plugins"
 	ensure_env "$envfile" FLYCMS_THEME "$dir/theme"
-	ensure_env "$envfile" FLYCMS_MARKETPLACE https://flycms.ru/api/v1
+	ensure_env "$envfile" FLYCMS_SITE_URL "$site_url"
+	ensure_env "$envfile" FLYCMS_MARKETPLACE "$site_url/api/v1"
 	ensure_env "$envfile" FLYCMS_ADDR "${FLYCMS_ADDR:-:80}"
 	ensure_env "$envfile" FLYCMS_TLS_ADDR "${FLYCMS_TLS_ADDR-:443}"
 	host=$(env_value "$envfile" FLYCMS_HOST '')
@@ -366,7 +372,7 @@ check_license() {
 	message=$(printf '%s\n' "$report" | sed -n 's/^message: //p' | head -n 1)
 	[ -z "$message" ] || warn "$message"
 	warn "Витрина и рабочие разделы админки будут закрыты. Данные сохранены; владелец сможет войти и ввести ключ на /admin/license."
-	warn "Купить лицензию: https://flycms.ru/pricing"
+	warn "Купить лицензию: $site_url/pricing"
 	warn "Прервать — Ctrl+C: до конца отсчёта ничего не изменено, магазин работает на прежней версии."
 	for left in 30 20 10; do
 		warn "Обновление продолжится через $left секунд."
@@ -690,7 +696,7 @@ main() {
 	arch=$(select_arch "$(uname -m)") || die "сборки есть только для amd64 и arm64"
 	[ ! -L "$envfile" ] && [ ! -L "$bin" ] && [ ! -L "$bin.new" ] && [ ! -L "$unit" ] || die "путь установки оказался символической ссылкой"
 	[ ! -e "$bin" ] || [ -f "$envfile" ] || die "есть бинарник без $envfile — проверьте прежнюю установку вручную"
-	say "Для работы магазина нужен лицензионный ключ на домен. Купить: https://flycms.ru/pricing"
+	say "Для работы магазина нужен лицензионный ключ на домен. Купить: $site_url/pricing"
 	updating=false
 	[ ! -f "$bin" ] || updating=true
 	# Версию Postgres первая установка проверяет до любых изменений.

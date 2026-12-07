@@ -2,6 +2,8 @@
 # Только функции установщика: сеть, systemd и задержки заменены подделками.
 set -eu
 script=${1:-./install.sh}
+FLYCMS_SITE_URL=https://flycms.example
+export FLYCMS_SITE_URL
 eval "$(sed '$d' "$script")"
 version=v99.0.0
 sleep() { :; }
@@ -9,7 +11,7 @@ report='status: none
 active: false
 message: Для работы магазина нужен ключ'
 out=$(check_license 2>&1)
-case "$out" in *'https://flycms.ru/pricing'*) ;; *) echo 'FAIL: нет пути покупки'; exit 1 ;; esac
+case "$out" in *'https://flycms.example/pricing'*) ;; *) echo 'FAIL: нет пути покупки'; exit 1 ;; esac
 case "$out" in *'/admin/license'*) ;; *) echo 'FAIL: нет пути активации'; exit 1 ;; esac
 report='status: valid
 active: true'
