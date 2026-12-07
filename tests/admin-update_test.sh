@@ -72,6 +72,17 @@ reject_report() {
 }
 reject_report 'status: outdated
 active: false' 21
+reject_report 'status: none
+active: false' 21
+reject_report "$(printf '%s\n' "$valid_report" | sed 's/^status: valid$/status: outdated/')" 21
+# Негодная дата версии: срок обновлений ключом не проверяется, из админки
+# такое обновление не ставим (в терминале — предупреждение с отсчётом).
+reject_report "$(printf '%s\n' "$valid_report" | sed 's/^status: valid$/status: invalid_release/')" 22
+# Бесплатный магазин (v0.9.0+, без ключа или с негодным ключом) обновляется из админки.
+for status in none wrong_domain broken; do
+	report=$(printf '%s\nlimit: 200\n' "$valid_report" | sed "s/^status: valid\$/status: $status/")
+	(check_admin_report) || { echo "FAIL: бесплатный магазин ($status) не обновляется из админки"; exit 1; }
+done
 reject_report '' 22
 reject_report 'status: unknown' 22
 reject_report "$(printf '%s\n' "$valid_report" | sed '/^released:/d')" 22
