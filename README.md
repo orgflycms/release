@@ -123,6 +123,28 @@ Code, Cursor, Codex и другие клиенты MCP) к магазину: а�
 `https://<ваш магазин>/1c/exchange`. Настройка узла обмена в 1С и частые
 ошибки — [docs/exchange-1c.md](docs/exchange-1c.md).
 
+## Удаление
+
+Сначала сохраните резервную копию: команды ниже (от `root`) удаляют службы,
+бинарник, настройки, данные в `/opt/flycms` и базу магазина. PostgreSQL на
+сервере остаётся — он может быть нужен другим приложениям.
+
+```sh
+systemctl disable --now flycms flycms-update.socket
+rm -f /etc/systemd/system/flycms.service /etc/flycms.env /usr/local/bin/flycms
+rm -f /etc/systemd/system/flycms-update.socket /etc/systemd/system/flycms-update@.service
+rm -f /usr/local/lib/flycms/admin-update.sh /run/flycms-install.lock
+rm -rf /var/lib/flycms-update /usr/local/lib/flycms
+systemctl daemon-reload
+su postgres -c 'dropdb flycms; dropuser flycms'
+rm -rf /opt/flycms
+userdel flycms
+```
+
+Как убрать роли плагинов `fp_…`, копии `flycms.service.prev-*`, каталог
+`flycms.service.d/` и сам PostgreSQL с репозиторием PGDG —
+[docs/install.md](docs/install.md#удаление).
+
 ## Что внутри
 
 - Go, стандартная библиотека: `net/http`, `html/template`

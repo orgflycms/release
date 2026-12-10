@@ -381,8 +381,9 @@ systemd-run --wait --pipe --collect --uid=flycms --gid=flycms \
 
 ## Удаление
 
-Сначала сохраните полную резервную копию: команды ниже удаляют магазин
-и его базу. PostgreSQL остаётся — он может быть нужен другим приложениям.
+Сначала сохраните полную резервную копию: команды ниже (от `root`) удаляют
+магазин и его базу. PostgreSQL остаётся — он может быть нужен другим
+приложениям.
 
 ```sh
 systemctl disable --now flycms flycms-update.socket
@@ -407,3 +408,23 @@ userdel flycms
 
 Если при восстановлении меняли имя базы, удаляйте только проверенную базу
 магазина, а не базу с именем из примера.
+
+Если на сервере стояли плагины с доступом к базе, их роли `fp_…` остаются в
+кластере Postgres (помечаются описанием `flycms: плагин …`). Посмотреть их и
+удалить те, что относились к базе магазина:
+
+```sh
+su postgres -c "psql -c \"SELECT rolname, shobj_description(oid, 'pg_authid') FROM pg_roles WHERE starts_with(rolname, 'fp_')\""
+su postgres -c 'dropuser <имя_роли>'
+```
+
+Если PostgreSQL ставил `install.sh` и больше никому на сервере не нужен
+(убедитесь, что других баз нет — команда удалит весь кластер), уберите пакет
+и репозиторий PGDG:
+
+```sh
+apt-get purge postgresql-18
+apt-get autoremove --purge
+rm -f /etc/apt/sources.list.d/flycms-pgdg.list /usr/share/keyrings/flycms-pgdg.asc
+apt-get update
+```
